@@ -888,6 +888,7 @@ func (p Page) Content() Content {
 
 	var rect []Rect
 	var gstack []gstate
+	var spans []markedSpan
 	Interpret(strm, func(stk *Stack, op string) {
 		args := popArgs(stk)
 		switch op {
@@ -896,6 +897,26 @@ func (p Page) Content() Content {
 			// 	fmt.Println(op, args)
 			// }
 			return
+
+		case "BMC": // begin marked content
+			spans = append(spans, markedSpan{start: len(text)})
+
+		case "BDC": // begin marked content with a property list
+			span := markedSpan{start: len(text)}
+			if len(args) == 2 {
+				span.actual, span.hasActual = actualText(p, args[1])
+			}
+			spans = append(spans, span)
+
+		case "EMC": // end marked content
+			if len(spans) == 0 {
+				return
+			}
+			span := spans[len(spans)-1]
+			spans = spans[:len(spans)-1]
+			if span.hasActual {
+				text = replaceWithActualText(text, span)
+			}
 
 		case "cm": // update g.CTM
 			if len(args) != 6 {
@@ -1067,6 +1088,45 @@ func (p Page) Content() Content {
 		}
 	})
 	return Content{text, rect}
+}
+
+// markedSpan is one open marked-content sequence (PDF 32000-1 §14.6): where
+// its glyphs begin in the page's text, and the /ActualText it carries, if
+// any.
+type markedSpan struct {
+	start     int
+	actual    string
+	hasActual bool
+}
+
+// actualText reads /ActualText (§14.9.4) from a BDC operator's property
+// list, given inline or named in the page's /Properties resources.
+func actualText(p Page, props Value) (string, bool) {
+	if props.Kind() == Name {
+		props = p.Resources().Key("Properties").Key(props.Name())
+	}
+	at := props.Key("ActualText")
+	if at.Kind() != String {
+		return "", false
+	}
+	return at.Text(), true
+}
+
+// replaceWithActualText puts a span's /ActualText in place of the glyphs it
+// drew. The replacement stands where the first glyph stood, so reading
+// order is unchanged; an empty ActualText — a soft hyphen, say — drops the
+// glyphs altogether.
+func replaceWithActualText(text []Text, span markedSpan) []Text {
+	if span.start >= len(text) {
+		return text
+	}
+	if span.actual == "" {
+		return text[:span.start]
+	}
+	first, last := text[span.start], text[len(text)-1]
+	first.S = span.actual
+	first.W = last.X + last.W - first.X
+	return append(text[:span.start], first)
 }
 
 // TextVertical implements sort.Interface for sorting

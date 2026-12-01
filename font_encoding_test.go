@@ -116,6 +116,18 @@ func cmapStream(mapping string) string {
 // in a single Type 1 font with the given /Encoding and, when toUnicode is
 // set, that /ToUnicode CMap.
 func simpleFontPDF(encoding, toUnicode, shown string) []byte {
+	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " + encoding
+	if toUnicode != "" {
+		font += " /ToUnicode 5 0 R"
+	}
+	font += " >>"
+	return onePagePDF(font, "", "BT /F1 12 Tf "+shown+" Tj ET", toUnicode)
+}
+
+// onePagePDF builds a one-page PDF whose single font /F1 is font, whose
+// page resources also hold resources, and whose content stream is content.
+// Object 5 is a stream holding extra, which font may reference as 5 0 R.
+func onePagePDF(font, resources, content, extra string) []byte {
 	var pdf bytes.Buffer
 	pdf.WriteString("%PDF-1.4\n")
 	offsets := make([]int, 7)
@@ -127,17 +139,11 @@ func simpleFontPDF(encoding, toUnicode, shown string) []byte {
 		writeObject(number, fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(content), content))
 	}
 
-	font := "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding " + encoding
-	if toUnicode != "" {
-		font += " /ToUnicode 5 0 R"
-	}
-	font += " >>"
-
 	writeObject(1, "<< /Type /Catalog /Pages 2 0 R >>")
 	writeObject(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-	writeObject(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R >>")
-	writeStream(4, "BT /F1 12 Tf "+shown+" Tj ET")
-	writeStream(5, toUnicode)
+	writeObject(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 6 0 R >> "+resources+" >> /Contents 4 0 R >>")
+	writeStream(4, content)
+	writeStream(5, extra)
 	writeObject(6, font)
 
 	xrefOffset := pdf.Len()
