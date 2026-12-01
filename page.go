@@ -216,6 +216,17 @@ func (f *Font) Encoder() TextEncoding {
 }
 
 func (f Font) getEncoder() TextEncoding {
+	// /ToUnicode is the authoritative map from codes to text (PDF 32000-1
+	// §9.10.2), so it is read first. /Encoding maps codes to glyphs for
+	// drawing; Chrome's Type 3 fonts, for one, fill it with made-up glyph
+	// names that carry no letters at all. A /ToUnicode that cannot be read
+	// falls back to /Encoding rather than losing the font.
+	if toUnicode := f.V.Key("ToUnicode"); toUnicode.Kind() == Stream {
+		if m := readCmap(toUnicode); m != nil {
+			return m
+		}
+	}
+
 	enc := f.V.Key("Encoding")
 	switch enc.Kind() {
 	case Name:
@@ -235,7 +246,7 @@ func (f Font) getEncoder() TextEncoding {
 			return &nopEncoder{}
 		}
 	case Dict:
-		return &dictEncoder{enc.Key("Differences")}
+		return newDictEncoder(enc)
 	case Null:
 		return f.charmapEncoding()
 	default:
@@ -259,35 +270,47 @@ func (f *Font) charmapEncoding() TextEncoding {
 	return &byteEncoder{&pdfDocEncoding}
 }
 
-type dictEncoder struct {
-	v Value
-}
-
-func (e *dictEncoder) Decode(raw string) (text string) {
-	r := make([]rune, 0, len(raw))
-	for i := 0; i < len(raw); i++ {
-		ch := rune(raw[i])
-		n := -1
-		for j := 0; j < e.v.Len(); j++ {
-			x := e.v.Index(j)
-			if x.Kind() == Integer {
-				n = int(x.Int64())
-				continue
-			}
-			if x.Kind() == Name {
-				if int(raw[i]) == n {
-					r := nameToRune[x.Name()]
-					if r != 0 {
-						ch = r
-						break
-					}
-				}
-				n++
-			}
+// newDictEncoder builds the table an /Encoding dictionary describes: its
+// /BaseEncoding, with /Differences laid over it (PDF 32000-1 §9.6.6). The
+// table is built once per font, not rescanned for every byte.
+//
+// A missing or unrecognised /BaseEncoding (StandardEncoding,
+// MacExpertEncoding, or the font's built-in one) passes codes through as
+// bytes, as this encoder always has. A glyph name with no Unicode value
+// keeps the base entry; /.notdef, which names no glyph, decodes to noRune.
+func newDictEncoder(enc Value) TextEncoding {
+	var table [256]rune
+	switch enc.Key("BaseEncoding").Name() {
+	case "WinAnsiEncoding":
+		table = winAnsiEncoding
+	case "MacRomanEncoding":
+		table = macRomanEncoding
+	default:
+		for i := range table {
+			table[i] = rune(i)
 		}
-		r = append(r, ch)
 	}
-	return string(r)
+
+	diffs := enc.Key("Differences")
+	code := -1
+	for i := 0; i < diffs.Len(); i++ {
+		x := diffs.Index(i)
+		switch x.Kind() {
+		case Integer:
+			code = int(x.Int64())
+		case Name:
+			if code >= 0 && code < len(table) {
+				if x.Name() == ".notdef" {
+					table[code] = noRune
+				} else if r, ok := nameToRune[x.Name()]; ok {
+					table[code] = r
+				}
+			}
+			code++
+		}
+	}
+
+	return &byteEncoder{&table}
 }
 
 // A TextEncoding represents a mapping between
@@ -447,7 +470,11 @@ func readCmap(toUnicode Value) *cmap {
 			n = int(stk.Pop().Int64())
 		case "endbfchar":
 			if n < 0 {
-				panic("missing beginbfchar")
+				if DebugOn {
+					println("missing beginbfchar")
+				}
+				ok = false
+				return
 			}
 			for i := 0; i < n; i++ {
 				repl, orig := stk.Pop().RawString(), stk.Pop().RawString()
@@ -457,7 +484,11 @@ func readCmap(toUnicode Value) *cmap {
 			n = int(stk.Pop().Int64())
 		case "endbfrange":
 			if n < 0 {
-				panic("missing beginbfrange")
+				if DebugOn {
+					println("missing beginbfrange")
+				}
+				ok = false
+				return
 			}
 			for i := 0; i < n; i++ {
 				dst, srcHi, srcLo := stk.Pop(), stk.Pop().RawString(), stk.Pop().RawString()
