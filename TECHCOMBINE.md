@@ -23,9 +23,10 @@ To take a newer upstream: sync `master`, merge it into `techcombine`, run
 | Commit | Fix | Upstream |
 | --- | --- | --- |
 | `eb5eb81` | Read `/ToUnicode` before `/Encoding`; apply `/BaseEncoding` under `/Differences`; a malformed CMap falls back instead of panicking. | [ledongthuc/pdf#61](https://github.com/ledongthuc/pdf/pull/61), open |
+| `d357a58` | A code `/ToUnicode` does not list is read from `/Encoding`, only where that names a letter outright. | Asked for in the review of [#61](https://github.com/ledongthuc/pdf/pull/61) |
 | `f8a98ad` | Honor `/ActualText` in marked content. | None yet |
 
-Both fix CVs saved with Chrome's "Print to PDF", which embeds Type 3 fonts
+The first and last fix CVs saved with Chrome's "Print to PDF", which embeds Type 3 fonts
 and came back as symbols (RECRUIT-681).
 
 ## Retiring the fork
