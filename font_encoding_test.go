@@ -47,6 +47,38 @@ func TestFontEncodingDecode(t *testing.T) {
 			want:      "A",
 		},
 		{
+			// Some producers write a CMap for the ligatures only, and leave
+			// the plain letters to /Encoding.
+			name:      "a code the CMap leaves out is read from a named Encoding",
+			encoding:  "/WinAnsiEncoding",
+			toUnicode: cmapStream("1 beginbfchar\n<01> <00660069>\nendbfchar"),
+			shown:     "<016E64>",
+			want:      "find",
+		},
+		{
+			name:      "a code the CMap leaves out is read from Differences",
+			encoding:  "<< /Type /Encoding /Differences [65 /B] >>",
+			toUnicode: cmapStream("1 beginbfchar\n<01> <0048>\nendbfchar"),
+			shown:     "<0141>",
+			want:      "HB",
+		},
+		{
+			// 0x41 is redrawn as a glyph with a made-up name and 0x02 is a
+			// control code. A guess would be worse than U+FFFD.
+			name:      "a code neither the CMap nor the Encoding knows stays unknown",
+			encoding:  "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 /g7] >>",
+			toUnicode: cmapStream("1 beginbfchar\n<01> <0048>\nendbfchar"),
+			shown:     "<014102>",
+			want:      "H\uFFFD\uFFFD",
+		},
+		{
+			name:      "without BaseEncoding, a code the CMap leaves out stays unknown",
+			encoding:  "<< /Type /Encoding /Differences [65 /B] >>",
+			toUnicode: cmapStream("1 beginbfchar\n<01> <0048>\nendbfchar"),
+			shown:     "<0143>",
+			want:      "H\uFFFD",
+		},
+		{
 			name:     "BaseEncoding fills the codes Differences leaves alone",
 			encoding: "<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [65 /B] >>",
 			shown:    "<4192>",

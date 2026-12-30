@@ -11,6 +11,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -268,9 +269,11 @@ func (f Font) getEncoder() TextEncoding {
 	// §9.10.2), so it is read first. /Encoding maps codes to glyphs for
 	// drawing; Chrome's Type 3 fonts, for one, fill it with made-up glyph
 	// names that carry no letters at all. A /ToUnicode that cannot be read
-	// falls back to /Encoding rather than losing the font.
+	// falls back to /Encoding rather than losing the font, and so does a
+	// single code it leaves out.
 	if toUnicode := f.V.Key("ToUnicode"); toUnicode.Kind() == Stream {
 		if m := readCmap(toUnicode); m != nil {
+			m.unmapped = knownCodes(f.V.Key("Encoding"))
 			return m
 		}
 	}
@@ -341,6 +344,62 @@ func newDictEncoder(enc Value) TextEncoding {
 		}
 	}
 
+	eachDifference(enc, func(code byte, name string) {
+		if name == ".notdef" {
+			table[code] = noRune
+		} else if r, ok := nameToRune[name]; ok {
+			table[code] = r
+		}
+	})
+
+	return &byteEncoder{&table}
+}
+
+// knownCodes returns the letters a simple font's /Encoding states outright,
+// for the codes its /ToUnicode leaves out. Every other code is noRune: a
+// glyph name with no Unicode value, a control code, or any code when the
+// base encoding is not known. It returns nil for the encodings of composite
+// fonts, whose codes are not single bytes.
+func knownCodes(enc Value) *[256]rune {
+	base := enc.Name()
+	if enc.Kind() == Dict {
+		base = enc.Key("BaseEncoding").Name()
+	}
+
+	var table [256]rune
+	switch base {
+	case "WinAnsiEncoding":
+		table = winAnsiEncoding
+	case "MacRomanEncoding":
+		table = macRomanEncoding
+	default:
+		if enc.Kind() != Dict {
+			return nil
+		}
+		for i := range table {
+			table[i] = noRune
+		}
+	}
+	for i := range table {
+		if unicode.IsControl(table[i]) {
+			table[i] = noRune
+		}
+	}
+
+	eachDifference(enc, func(code byte, name string) {
+		r, ok := nameToRune[name]
+		if !ok {
+			r = noRune
+		}
+		table[code] = r
+	})
+
+	return &table
+}
+
+// eachDifference calls fn for every code an /Encoding dictionary's
+// /Differences renames. Codes past 255 are skipped.
+func eachDifference(enc Value, fn func(code byte, name string)) {
 	diffs := enc.Key("Differences")
 	code := -1
 	for i := 0; i < diffs.Len(); i++ {
@@ -349,18 +408,12 @@ func newDictEncoder(enc Value) TextEncoding {
 		case Integer:
 			code = int(x.Int64())
 		case Name:
-			if code >= 0 && code < len(table) {
-				if x.Name() == ".notdef" {
-					table[code] = noRune
-				} else if r, ok := nameToRune[x.Name()]; ok {
-					table[code] = r
-				}
+			if code >= 0 && code <= 255 {
+				fn(byte(code), x.Name())
 			}
 			code++
 		}
 	}
-
-	return &byteEncoder{&table}
 }
 
 // A TextEncoding represents a mapping between
@@ -438,6 +491,19 @@ type cmap struct {
 	space   [4][]byteRange // codespace range
 	bfrange []bfrange
 	bfchar  []bfchar
+
+	// unmapped holds the letters to use for codes the CMap leaves out, or
+	// nil when nothing else knows them.
+	unmapped *[256]rune
+}
+
+// decodeUnmapped reads codes the CMap has no entry for. A font with an
+// unmapped table is a simple font, where every byte is one code.
+func (m *cmap) decodeUnmapped(raw string) string {
+	if m.unmapped == nil {
+		return string(noRune)
+	}
+	return (&byteEncoder{m.unmapped}).Decode(raw)
 }
 
 func (m *cmap) Decode(raw string) (text string) {
@@ -485,7 +551,7 @@ Parse:
 							continue Parse
 						}
 					}
-					r = append(r, noRune)
+					r = append(r, []rune(m.decodeUnmapped(text))...)
 					continue Parse
 				}
 			}
@@ -493,7 +559,7 @@ Parse:
 		if DebugOn {
 			println("no code space found")
 		}
-		r = append(r, noRune)
+		r = append(r, []rune(m.decodeUnmapped(raw[:1]))...)
 		raw = raw[1:]
 	}
 	return string(r)
